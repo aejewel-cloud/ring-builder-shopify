@@ -18,6 +18,15 @@ const PORT = process.env.PORT || 8787;
 let cachedToken = null;
 let tokenCreatedAt = 0;
 
+async function readResponseSafely(response) {
+  const text = await response.text();
+  try {
+    return { json: JSON.parse(text), text };
+  } catch (error) {
+    return { json: null, text };
+  }
+}
+
 async function getDiamondPortToken() {
   const now = Date.now();
 
@@ -26,21 +35,34 @@ async function getDiamondPortToken() {
   }
 
   if (!API_KEY) {
-    throw new Error('Missing DIAMOND_PORT_API_KEY in .env');
+    throw new Error('Missing DIAMOND_PORT_API_KEY in Render Environment Variables');
   }
 
-  const response = await fetch(`${BASE}/login?apikey=${encodeURIComponent(API_KEY)}`, {
+  const cleanApiKey = String(API_KEY).trim();
+  const loginUrl = `${BASE}/login?apikey=${encodeURIComponent(cleanApiKey)}`;
+
+  const response = await fetch(loginUrl, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' }
+    headers: {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'User-Agent': 'Kaedesigns-Studio/1.0'
+    }
   });
 
-  const data = await response.json();
+  const { json, text } = await readResponseSafely(response);
 
-  if (!response.ok || !data.token) {
-    throw new Error(data.message || 'Diamond Port login failed');
+  if (!json) {
+    throw new Error(`Diamond Port login returned non-JSON. Status ${response.status}. Preview: ${text.slice(0, 180).replace(/\s+/g, ' ')}`);
   }
 
-  cachedToken = data.token;
+  const token = json.token || json?.data?.token || json?.data?.access_token || json.access_token;
+
+  if (!response.ok || !token) {
+    throw new Error(json.message || json?.data?.message || `Diamond Port login failed. Status ${response.status}`);
+  }
+
+  cachedToken = token;
   tokenCreatedAt = now;
   return cachedToken;
 }
@@ -52,8 +74,10 @@ function pickImages(product) {
 }
 
 function proxyImageUrl(url) {
+  // Use the original Diamond Port/S3 image URL for Shopify storefront rendering.
+  // The S3 image URLs load correctly in the browser; returning localhost would fail on the live site.
   if (!url) return '';
-  return `http://localhost:${PORT}/api/image-proxy?url=${encodeURIComponent(url)}`;
+  return String(url);
 }
 
 function normaliseProduct(product) {
@@ -72,9 +96,9 @@ function normaliseProduct(product) {
     slug: product.slug || '',
     category: product.category_name || product.category || '',
     video: product.video || '',
-    image: images[0] || '',
+    image: proxyImageUrl(images[0]),
     originalImage: images[0] || '',
-    images,
+    images: images.map(proxyImageUrl),
     raw: product
   };
 }
@@ -98,10 +122,13 @@ app.get('/api/health', (req, res) => {
 
 app.get('/api/diamondport/login', async (req, res) => {
   try {
+    cachedToken = null;
+    tokenCreatedAt = 0;
     const token = await getDiamondPortToken();
-    res.json({ ok: true, hasToken: Boolean(token) });
+    res.json({ ok: true, hasToken: Boolean(token), base: BASE });
   } catch (error) {
-    res.status(500).json({ ok: false, error: error.message });
+    console.error('[Diamond Port Login]', error.message);
+    res.status(500).json({ ok: false, error: error.message, base: BASE, hasApiKey: Boolean(API_KEY), apiKeyLength: API_KEY ? String(API_KEY).trim().length : 0 });
   }
 });
 
@@ -112,8 +139,11 @@ app.get('/api/jewellery/categories', async (req, res) => {
       method: 'POST',
       headers: { Accept: 'application/json', Authorization: `Bearer ${token}` }
     });
-    const data = await response.json();
-    res.json({ ok: response.ok, status: response.status, data });
+    const { json, text } = await readResponseSafely(response);
+    if (!json) {
+      return res.status(502).json({ ok: false, status: response.status, error: 'Diamond Port categories returned non-JSON', preview: text.slice(0, 220) });
+    }
+    res.json({ ok: response.ok, status: response.status, data: json });
   } catch (error) {
     res.status(500).json({ ok: false, error: error.message });
   }
@@ -132,7 +162,10 @@ async function getJewelleryProducts(categorySlug, metalType = '', settingType = 
     body: form
   });
 
-  const data = await response.json();
+  const { json: data, text } = await readResponseSafely(response);
+  if (!data) {
+    throw new Error(`Diamond Port products returned non-JSON. Status ${response.status}. Preview: ${text.slice(0, 180).replace(/\s+/g, ' ')}`);
+  }
   const rawProducts = extractProducts(data);
   const products = rawProducts.map(normaliseProduct);
 
