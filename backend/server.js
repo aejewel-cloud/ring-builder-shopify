@@ -265,6 +265,15 @@ app.get('/api/image/:filename', async (req, res) => {
 app.get('/api/diamonds/search', async (req, res) => {
   res.json({ ok: true, message: 'Diamond search endpoint placeholder.', results: [] });
 });
+app.get('/api/ip', async (req, res) => {
+  try {
+    const response = await fetch('https://api.ipify.org?format=json');
+    const data = await response.json();
+    res.json(data);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 app.listen(PORT, () => {
   console.log(`Kaedesigns Diamond Port backend running on http://localhost:${PORT}`);
