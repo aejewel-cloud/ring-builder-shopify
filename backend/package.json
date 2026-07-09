@@ -1,0 +1,1 @@
+{"scripts":{"start":"node server.js"},"dependencies":{"cors":"latest","dotenv":"latest","express":"latest","multer":"^2.2.0","node-fetch":"^3.3.2"},"type":"module"}
